@@ -49,7 +49,7 @@ In `notebooks/04_demo.ipynb` and `demo/app.py`, each uploaded photo is processed
 3. Add your real photos, tape measurements, and trial clips to `data/` following each folder's `README.md`.
 4. Run the notebooks in order:
    - `notebooks/01_dimensioner.ipynb`: evaluates single-photo box measurement against `data/dimensioner/ground_truth.csv` and writes `results/errors.csv`.
-   - `notebooks/02_damage_training.ipynb`: downloads `cvtechniques/PackageDamage` from Hugging Face, optionally merges self-shot Roboflow YOLOv11 exports from `data/damage/self_shot/`, trains `yolo11n.pt` for 50 epochs with checkpoints (`save_period=5` for ICRN's 1-hour disconnect rule), and evaluates on the test split.
+   - `notebooks/02_damage_training.ipynb`: downloads the two Roboflow Universe package damage datasets (`nani-tmzf6/package-detection-5ozpr` and `roboflow-ngkro/package-detection-e1ssd`), standardizes labels to `damaged` / `normal`, optionally merges self-shot Roboflow YOLOv11 exports from `data/damage/self_shot/`, trains `yolo11n.pt` for 50 epochs with checkpoints (`save_period=5` for ICRN's 1-hour disconnect rule), and evaluates on the test split.
    - `notebooks/03_gaze_association.ipynb`: evaluates weighted hand + head + body cue scoring on `data/gaze/trials.csv` and outputs an ablation table.
    - `notebooks/04_demo.ipynb`: runs the end-to-end single-photo demo.
 5. Launch the interactive Gradio demo:
@@ -75,5 +75,5 @@ This prototype builds on open-source models and public datasets and does not cla
 - **Ultralytics YOLO11** (`yolo11n-seg.pt`, `yolo11n.pt`) for segmentation and object detection
 - **Microsoft MoGe** (`https://github.com/microsoft/moge`) for optional monocular metric depth estimation
 - **Google MediaPipe** (Pose and Face Mesh) for body, wrist, and head-pose estimation
-- **Hugging Face `cvtechniques/PackageDamage`** dataset and pretrained `models/best.pt` weights (MIT license) for package damage detection
-- **Roboflow** for labeling and exporting self-shot damage images in YOLOv11 format
+- **Hugging Face `cvtechniques/PackageDamage`** pretrained `models/best.pt` weights (MIT license) for out-of-the-box damage inference
+- **Roboflow Universe** (`nani-tmzf6/package-detection-5ozpr` and `roboflow-ngkro/package-detection-e1ssd`) for the public package damage training images, and Roboflow for labeling self-shot images in YOLOv11 format
