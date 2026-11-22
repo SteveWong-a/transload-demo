@@ -58,20 +58,45 @@ def _load_yolo_seg(model_path: str = "yolo11n-seg.pt") -> Any:
 def _fallback_box_mask(image_bgr: np.ndarray) -> tuple[np.ndarray, tuple[int, int, int, int]] | None:
     """Fallback contour-based box segmentation when COCO YOLO11-seg finds no object."""
     h, w = image_bgr.shape[:2]
+    img_area = float(h * w)
+    ref_quad = find_reference_sheet(image_bgr)
+
+    # 1. Prefer foreground saturation mask (separates brown/colored cardboard from neutral floor)
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    sat_mask = cv2.inRange(hsv, np.array([0, 25, 40]), np.array([180, 255, 255]))
+    if ref_quad is not None:
+        cv2.fillPoly(sat_mask, [ref_quad.astype(np.int32)], 0)
+    k_sat = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    sat_mask = cv2.morphologyEx(sat_mask, cv2.MORPH_CLOSE, k_sat, iterations=2)
+    sat_contours, _ = cv2.findContours(sat_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    sat_cands = [c for c in sat_contours if 0.02 * img_area < cv2.contourArea(c) < 0.75 * img_area]
+    if sat_cands:
+        best = max(sat_cands, key=cv2.contourArea)
+        mask = np.zeros((h, w), dtype=np.uint8)
+        cv2.drawContours(mask, [best], -1, 1, thickness=-1)
+        x, y, bw, bh = cv2.boundingRect(best)
+        return mask.astype(bool), (x, y, x + bw, y + bh)
+
+    # 2. Edge-based fallback for neutral-colored boxes
     gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blurred, 40, 140)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+    edges = cv2.Canny(blurred, 35, 120)
+    if ref_quad is not None:
+        cv2.fillPoly(edges, [ref_quad.astype(np.int32)], 0)
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
     closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
     contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return None
+    candidates = []
+    for c in contours:
+        area = cv2.contourArea(c)
+        if not (0.02 * img_area < area < 0.75 * img_area):
+            continue
+        _, _, bw, bh = cv2.boundingRect(c)
+        if bw > 0.92 * w and bh < 0.5 * h:
+            continue
+        candidates.append(c)
 
-    img_area = float(h * w)
-    candidates = [
-        c for c in contours
-        if 0.02 * img_area < cv2.contourArea(c) < 0.85 * img_area
-    ]
     if not candidates:
         return None
 
@@ -141,15 +166,15 @@ def segment_box(
 
 
 def _order_quad_corners(pts: np.ndarray) -> np.ndarray:
-    """Order 4 points as top-left, top-right, bottom-right, bottom-left."""
+    """Order 4 convex quad points clockwise as top-left, top-right, bottom-right, bottom-left."""
     pts = pts.reshape(4, 2).astype(np.float32)
-    s = pts.sum(axis=1)
-    diff = np.diff(pts, axis=1).reshape(4)
-    tl = pts[np.argmin(s)]
-    br = pts[np.argmax(s)]
-    tr = pts[np.argmin(diff)]
-    bl = pts[np.argmax(diff)]
-    return np.array([tl, tr, br, bl], dtype=np.float32)
+    cx, cy = pts.mean(axis=0)
+    angles = np.arctan2(pts[:, 1] - cy, pts[:, 0] - cx)
+    # Sort clockwise in image coordinates (y down: -pi..pi -> top-left is around -3pi/4)
+    cw = pts[np.argsort(angles)]
+    # Rotate so the point with smallest (x + y) is first (top-left)
+    tl_idx = int(np.argmin(cw.sum(axis=1)))
+    return np.roll(cw, -tl_idx, axis=0).astype(np.float32)
 
 
 def find_reference_sheet(
@@ -225,49 +250,55 @@ def measure_box(
 
     dst_w = ref_w_cm * px_per_cm_target
     dst_h = ref_h_cm * px_per_cm_target
-    margin = 400.0
     dst_pts = np.array(
         [
-            [margin, margin],
-            [margin + dst_w, margin],
-            [margin + dst_w, margin + dst_h],
-            [margin, margin + dst_h],
+            [0.0, 0.0],
+            [dst_w, 0.0],
+            [dst_w, dst_h],
+            [0.0, dst_h],
         ],
         dtype=np.float32,
     )
 
-    h_mat = cv2.getPerspectiveTransform(ordered, dst_pts)
+    h_base = cv2.getPerspectiveTransform(ordered, dst_pts)
 
-    # Warp box mask into the rectified floor plane
-    img_h, img_w = image_bgr.shape[:2]
-    out_w = int(dst_w + 2 * margin + img_w)
-    out_h = int(dst_h + 2 * margin + img_h)
-    # Keep warped canvas bounded
-    out_w = min(max(out_w, 1200), 4000)
-    out_h = min(max(out_h, 1200), 4000)
+    orig_ys, orig_xs = np.where(mask)
+    if len(orig_xs) < 10:
+        raise ValueError("Box mask is empty.")
+    x1, y1, x2, y2 = int(orig_xs.min()), int(orig_ys.min()), int(orig_xs.max()), int(orig_ys.max())
 
-    mask_u8 = (mask.astype(np.uint8)) * 255
-    warped_mask = cv2.warpPerspective(mask_u8, h_mat, (out_w, out_h), flags=cv2.INTER_NEAREST)
+    # Project the lower silhouette boundary (z = 0 floor contact) into the rectified floor plane
+    floor_pts = []
+    for x in range(x1, x2 + 1):
+        col_ys = np.where(mask[:, x])[0]
+        if len(col_ys) > 0:
+            floor_pts.append([float(x), float(col_ys.max())])
 
-    ys, xs = np.where(warped_mask > 127)
-    if len(xs) < 10:
-        raise ValueError("Box mask fell outside the warped floor-plane canvas.")
+    if len(floor_pts) < 10:
+        raise ValueError("Not enough floor-contact points in box mask.")
 
-    pts_warped = np.column_stack([xs, ys]).astype(np.float32)
-    rect = cv2.minAreaRect(pts_warped)
+    floor_arr = np.array([floor_pts], dtype=np.float32)
+    warped_floor = cv2.perspectiveTransform(floor_arr, h_base)[0]
+    rect = cv2.minAreaRect(warped_floor)
     (_, _), (rw_px, rh_px), _ = rect
     dim1_cm = float(rw_px) / px_per_cm_target
     dim2_cm = float(rh_px) / px_per_cm_target
     length_cm = max(dim1_cm, dim2_cm)
     width_cm = min(dim1_cm, dim2_cm)
 
-    # Estimate height from visible vertical face using local px/cm scale from reference sheet
-    local_px_per_cm = 0.5 * ((top_edge_px / ref_w_cm) + (left_edge_px / ref_h_cm))
-    orig_ys, orig_xs = np.where(mask)
-    x1, y1, x2, y2 = int(orig_xs.min()), int(orig_ys.min()), int(orig_xs.max()), int(orig_ys.max())
-    box_pixel_height = float(y2 - y1)
-    # Approximate vertical projection by subtracting foreshortened top footprint if tilted
-    height_cm = max(1.0, (box_pixel_height * 0.65) / max(local_px_per_cm, 1e-6))
+    # Estimate height from the front vertical face (columns near the lowest y_bottom)
+    # where the top face does not add extra vertical span.
+    local_px_per_cm = max(top_edge_px, left_edge_px) / LETTER_LENGTH_CM
+    bottom_ys = np.array([pt[1] for pt in floor_pts])
+    front_thresh = bottom_ys.max() - 0.05 * max(1, y2 - y1)
+    front_heights_px = []
+    for x, yb in floor_pts:
+        if yb >= front_thresh:
+            col_ys = np.where(mask[:, int(x)])[0]
+            front_heights_px.append(float(yb - col_ys.min()))
+
+    box_pixel_height = float(np.percentile(front_heights_px, 25)) if front_heights_px else float(y2 - y1) * 0.65
+    height_cm = max(1.0, box_pixel_height / max(local_px_per_cm, 1e-6))
 
     l_in = length_cm / CM_PER_INCH
     w_in = width_cm / CM_PER_INCH

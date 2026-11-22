@@ -2,8 +2,14 @@
 data/dimensioner/*.jpg
 data/dimensioner/*.jpeg
 data/dimensioner/*.png
+data/dimensioner/*.webp
 data/dimensioner/ground_truth.csv
+data/dimensioner/synth_geometry.json
 
+data/damage/*.jpg
+data/damage/*.jpeg
+data/damage/*.png
+data/damage/*.webp
 data/damage/images/
 data/damage/labels/
 data/damage/hf_package_damage/

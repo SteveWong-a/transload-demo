@@ -75,5 +75,5 @@ This prototype builds on open-source models and public datasets and does not cla
 - **Ultralytics YOLO11** (`yolo11n-seg.pt`, `yolo11n.pt`) for segmentation and object detection
 - **Microsoft MoGe** (`https://github.com/microsoft/moge`) for optional monocular metric depth estimation
 - **Google MediaPipe** (Pose and Face Mesh) for body, wrist, and head-pose estimation
-- **Hugging Face `cvtechniques/PackageDamage`** dataset for public package damage training images
+- **Hugging Face `cvtechniques/PackageDamage`** dataset and pretrained `models/best.pt` weights (MIT license) for package damage detection
 - **Roboflow** for labeling and exporting self-shot damage images in YOLOv11 format
