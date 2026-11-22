@@ -10,6 +10,7 @@ from ultralytics import YOLO
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+TRAINED_WEIGHTS = _REPO_ROOT / "models" / "best_trained.pt"
 DEFAULT_DAMAGE_WEIGHTS = _REPO_ROOT / "runs" / "detect" / "damage" / "weights" / "best.pt"
 PRETRAINED_PACK_WEIGHTS = _REPO_ROOT / "models" / "best.pt"
 
@@ -18,11 +19,14 @@ def load_damage_model(weights_path: str | Path | None = None) -> tuple[YOLO, boo
     """Load trained YOLOv11 damage detector weights.
 
     Returns (model, is_trained_damage_model). Checks explicit weights_path,
-    runs/detect/damage/weights/best.pt, and models/best.pt before falling back
-    to pretrained yolo11n.pt.
+    models/best_trained.pt, runs/detect/damage/weights/best.pt, and
+    models/best.pt before falling back to pretrained yolo11n.pt.
     """
     if weights_path is not None and Path(weights_path).exists():
         return YOLO(str(weights_path)), True
+
+    if TRAINED_WEIGHTS.exists():
+        return YOLO(str(TRAINED_WEIGHTS)), True
 
     if DEFAULT_DAMAGE_WEIGHTS.exists():
         return YOLO(str(DEFAULT_DAMAGE_WEIGHTS)), True
