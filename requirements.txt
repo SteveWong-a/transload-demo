@@ -1,6 +1,6 @@
-ultralytics==8.4.75
+ultralytics>=8.3.0
 opencv-python-headless>=4.10.0.84
-numpy==2.2.6
+numpy>=2.0,<3.0
 pillow==11.3.0
 open3d>=0.18.0
 mediapipe>=0.10.14
