@@ -27,6 +27,7 @@ results/*.csv
 results/*.jpg
 results/*.png
 results/*.mp4
+results/demo/
 
 # Model weights and training runs
 *.pt
