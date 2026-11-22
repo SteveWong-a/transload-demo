@@ -1,0 +1,10 @@
+ultralytics==8.4.75
+opencv-python==4.12.0.88
+numpy==2.2.6
+pillow==11.3.0
+open3d>=0.18.0
+mediapipe>=0.10.14
+gradio==6.20.0
+huggingface_hub==1.25.1
+matplotlib==3.10.3
+pandas==2.3.1

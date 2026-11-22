@@ -1,0 +1,3 @@
+image,true_length_cm,true_width_cm,true_height_cm
+EXAMPLE_box_01.jpg,40.0,30.0,25.0
+EXAMPLE_box_02.png,50.8,35.6,20.3

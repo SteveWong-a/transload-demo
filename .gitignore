@@ -1,0 +1,34 @@
+# Data and media files
+data/dimensioner/*.jpg
+data/dimensioner/*.jpeg
+data/dimensioner/*.png
+data/dimensioner/ground_truth.csv
+
+data/damage/images/
+data/damage/labels/
+data/damage/hf_package_damage/
+data/damage/self_shot/
+data/damage/split/
+data/damage/data.yaml
+
+data/gaze/trials/*.mp4
+data/gaze/trials/*.mov
+data/gaze/trials/*.avi
+data/gaze/trials.csv
+
+# Results
+results/*.csv
+results/*.jpg
+results/*.png
+results/*.mp4
+
+# Model weights and training runs
+*.pt
+runs/
+
+# Python / Jupyter / Env
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+.DS_Store
