@@ -45,6 +45,8 @@ In `notebooks/04_demo.ipynb` and `demo/app.py`, each uploaded photo is processed
    git clone <your-repo-url>
    cd transload-demo
    pip install -r requirements.txt
+   # If ICRN raises "ImportError: libGL.so.1" from OpenCV, ensure only headless OpenCV is installed:
+   pip uninstall -y opencv-python && pip install opencv-python-headless
    ```
 3. Add your real photos, tape measurements, and trial clips to `data/` following each folder's `README.md`.
 4. Run the notebooks in order:
