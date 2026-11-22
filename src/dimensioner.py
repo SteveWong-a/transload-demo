@@ -66,8 +66,8 @@ def _fallback_box_mask(image_bgr: np.ndarray) -> tuple[np.ndarray, tuple[int, in
     sat_mask = cv2.inRange(hsv, np.array([0, 25, 40]), np.array([180, 255, 255]))
     if ref_quad is not None:
         cv2.fillPoly(sat_mask, [ref_quad.astype(np.int32)], 0)
-    k_sat = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-    sat_mask = cv2.morphologyEx(sat_mask, cv2.MORPH_CLOSE, k_sat, iterations=2)
+    k_sat = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    sat_mask = cv2.morphologyEx(sat_mask, cv2.MORPH_CLOSE, k_sat, iterations=1)
     sat_contours, _ = cv2.findContours(sat_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     sat_cands = [c for c in sat_contours if 0.02 * img_area < cv2.contourArea(c) < 0.75 * img_area]
     if sat_cands:
@@ -193,8 +193,7 @@ def find_reference_sheet(
     if exclude_mask is not None:
         white_mask[exclude_mask.astype(bool)] = 0
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-    white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_OPEN, kernel)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
     white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_CLOSE, kernel)
 
     contours, _ = cv2.findContours(white_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -206,7 +205,7 @@ def find_reference_sheet(
         if area < 0.005 * img_area or area > 0.35 * img_area:
             continue
         peri = cv2.arcLength(cnt, True)
-        approx = cv2.approxPolyDP(cnt, 0.03 * peri, True)
+        approx = cv2.approxPolyDP(cnt, 0.015 * peri, True)
         if len(approx) == 4 and cv2.isContourConvex(approx):
             if area > best_area:
                 best_area = area
@@ -278,26 +277,50 @@ def measure_box(
         raise ValueError("Not enough floor-contact points in box mask.")
 
     floor_arr = np.array([floor_pts], dtype=np.float32)
-    warped_floor = cv2.perspectiveTransform(floor_arr, h_base)[0]
-    rect = cv2.minAreaRect(warped_floor)
-    (_, _), (rw_px, rh_px), _ = rect
-    dim1_cm = float(rw_px) / px_per_cm_target
-    dim2_cm = float(rh_px) / px_per_cm_target
-    length_cm = max(dim1_cm, dim2_cm)
-    width_cm = min(dim1_cm, dim2_cm)
+    warped_floor = cv2.perspectiveTransform(floor_arr, h_base)[0] / px_per_cm_target
 
-    # Estimate height from the front vertical face (columns near the lowest y_bottom)
-    # where the top face does not add extra vertical span.
+    # Split the floor-contact polyline at its sharpest corner (e.g. fbr between fbl and bbr)
+    # so we measure the two base edges directly instead of fitting a rotated minAreaRect
+    # across the L-shaped diagonal.
+    p_start, p_end = warped_floor[0], warped_floor[-1]
+    chord = p_end - p_start
+    chord_len = float(np.linalg.norm(chord))
+    if chord_len > 1e-6:
+        perp_dists = np.abs(
+            chord[0] * (warped_floor[:, 1] - p_start[1])
+            - chord[1] * (warped_floor[:, 0] - p_start[0])
+        ) / chord_len
+        corner_idx = int(np.argmax(perp_dists))
+        max_perp_cm = float(perp_dists[corner_idx])
+    else:
+        corner_idx = 0
+        max_perp_cm = 0.0
+
+    if max_perp_cm > 2.0:
+        d1 = float(np.linalg.norm(warped_floor[corner_idx] - p_start))
+        d2 = float(np.linalg.norm(p_end - warped_floor[corner_idx]))
+        length_cm = max(d1, d2)
+        width_cm = min(d1, d2)
+    else:
+        rect = cv2.minAreaRect(warped_floor.astype(np.float32))
+        (_, _), (rw_cm, rh_cm), _ = rect
+        length_cm = max(float(rw_cm), float(rh_cm))
+        width_cm = min(float(rw_cm), float(rh_cm))
+
+    # Estimate height from the front vertical face (columns near the lowest y_bottom),
+    # using the 5th percentile of column heights so the elevated back-top edge does not inflate H.
     local_px_per_cm = max(top_edge_px, left_edge_px) / LETTER_LENGTH_CM
     bottom_ys = np.array([pt[1] for pt in floor_pts])
     front_thresh = bottom_ys.max() - 0.05 * max(1, y2 - y1)
+    front_cols = [(x, yb) for (x, yb) in floor_pts if yb >= front_thresh]
+    if len(front_cols) > 10:
+        front_cols = front_cols[3:-3]
     front_heights_px = []
-    for x, yb in floor_pts:
-        if yb >= front_thresh:
-            col_ys = np.where(mask[:, int(x)])[0]
-            front_heights_px.append(float(yb - col_ys.min()))
+    for x, yb in front_cols:
+        col_ys = np.where(mask[:, int(x)])[0]
+        front_heights_px.append(float(yb - col_ys.min()))
 
-    box_pixel_height = float(np.percentile(front_heights_px, 25)) if front_heights_px else float(y2 - y1) * 0.65
+    box_pixel_height = float(np.percentile(front_heights_px, 5)) if front_heights_px else float(y2 - y1) * 0.65
     height_cm = max(1.0, box_pixel_height / max(local_px_per_cm, 1e-6))
 
     l_in = length_cm / CM_PER_INCH
