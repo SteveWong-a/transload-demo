@@ -177,17 +177,47 @@ def _order_quad_corners(pts: np.ndarray) -> np.ndarray:
     return np.roll(cw, -tl_idx, axis=0).astype(np.float32)
 
 
+def _has_clear_floor_border(
+    gray: np.ndarray,
+    quad: np.ndarray,
+    min_contrast: float = 25.0,
+) -> bool:
+    """Verify the candidate sheet is brighter than the surrounding floor border."""
+    h, w = gray.shape[:2]
+    poly = quad.astype(np.int32)
+    inner_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillPoly(inner_mask, [poly], 1)
+
+    k_inner = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    k_outer = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+    dilated_small = cv2.dilate(inner_mask, k_inner)
+    dilated_large = cv2.dilate(inner_mask, k_outer)
+    border_ring = (dilated_large > 0) & (dilated_small == 0)
+
+    if not np.any(inner_mask > 0) or not np.any(border_ring):
+        return False
+
+    interior_mean = float(gray[inner_mask > 0].mean())
+    border_mean = float(gray[border_ring].mean())
+    return (interior_mean - border_mean) >= min_contrast
+
+
 def find_reference_sheet(
     image_bgr: np.ndarray,
     exclude_mask: np.ndarray | None = None,
 ) -> np.ndarray | None:
     """Detect a white US letter-size reference sheet (8.5 x 11 in) on the floor.
 
+    A valid sheet must be a convex 4-corner quad fully inside the image (not
+    touching the image border), with plausible area, side ratios, and a clear
+    contrast border against the floor.
+
     Returns 4 ordered corner points (4, 2) float32 or None if not found.
     """
     h, w = image_bgr.shape[:2]
     img_area = float(h * w)
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
     # White paper: low saturation, high value
     white_mask = cv2.inRange(hsv, np.array([0, 0, 175]), np.array([180, 65, 255]))
     if exclude_mask is not None:
@@ -199,17 +229,53 @@ def find_reference_sheet(
     contours, _ = cv2.findContours(white_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     best_quad = None
     best_area = 0.0
+    border_margin = 2.0
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        if area < 0.005 * img_area or area > 0.35 * img_area:
+        if area < 0.005 * img_area or area > 0.25 * img_area:
             continue
+
+        bx, by, bw, bh = cv2.boundingRect(cnt)
+        if bx <= 1 or by <= 1 or (bx + bw) >= (w - 1) or (by + bh) >= (h - 1):
+            continue
+
         peri = cv2.arcLength(cnt, True)
         approx = cv2.approxPolyDP(cnt, 0.015 * peri, True)
-        if len(approx) == 4 and cv2.isContourConvex(approx):
-            if area > best_area:
-                best_area = area
-                best_quad = _order_quad_corners(approx)
+        if len(approx) != 4 or not cv2.isContourConvex(approx):
+            continue
+
+        quad = _order_quad_corners(approx)
+        if (
+            quad[:, 0].min() < border_margin
+            or quad[:, 1].min() < border_margin
+            or quad[:, 0].max() > (w - 1 - border_margin)
+            or quad[:, 1].max() > (h - 1 - border_margin)
+        ):
+            continue
+
+        e01 = float(np.linalg.norm(quad[1] - quad[0]))
+        e12 = float(np.linalg.norm(quad[2] - quad[1]))
+        e23 = float(np.linalg.norm(quad[3] - quad[2]))
+        e30 = float(np.linalg.norm(quad[0] - quad[3]))
+        if min(e01, e12, e23, e30) < 15.0:
+            continue
+
+        # Opposite sides must be reasonably matched; adjacent aspect must be plausible
+        if min(e01, e23) / max(e01, e23) < 0.55 or min(e12, e30) / max(e12, e30) < 0.55:
+            continue
+        avg_a = 0.5 * (e01 + e23)
+        avg_b = 0.5 * (e12 + e30)
+        aspect = max(avg_a, avg_b) / max(min(avg_a, avg_b), 1e-6)
+        if not (1.05 <= aspect <= 3.5):
+            continue
+
+        if not _has_clear_floor_border(gray, quad):
+            continue
+
+        if area > best_area:
+            best_area = area
+            best_quad = quad
 
     return best_quad
 
@@ -404,3 +470,107 @@ def measure_box_moge(
         ref_corners=None,
         segmentation_method="moge+open3d",
     )
+
+
+def evaluate_dimensioner_csv(
+    gt_csv: str | Any,
+    images_dir: str | Any,
+    out_csv: str | Any,
+) -> Any:
+    """Evaluate Approach 1 dimensioner against a ground-truth CSV and write errors CSV.
+
+    CSV columns expected: image, true_length_cm, true_width_cm, true_height_cm.
+    If no valid reference sheet is detected, measurement_status is set to
+    'no_valid_reference' and predicted dimensions are left blank.
+    """
+    from pathlib import Path
+    import pandas as pd
+
+    gt_path = Path(gt_csv)
+    img_dir = Path(images_dir)
+    out_path = Path(out_csv)
+
+    if not gt_path.exists():
+        return None
+
+    gt_df = pd.read_csv(gt_path)
+    rows: list[dict[str, Any]] = []
+
+    for _, row in gt_df.iterrows():
+        img_path = img_dir / str(row["image"])
+        if not img_path.exists():
+            continue
+        img_bgr = cv2.imread(str(img_path))
+        if img_bgr is None:
+            continue
+
+        dets = segment_box(img_bgr)
+        if not dets:
+            rows.append(
+                {
+                    "image": row["image"],
+                    "measurement_status": "no_box_detected",
+                    "true_L_cm": float(row["true_length_cm"]),
+                    "pred_L_cm": "",
+                    "err_L_cm": "",
+                    "true_W_cm": float(row["true_width_cm"]),
+                    "pred_W_cm": "",
+                    "err_W_cm": "",
+                    "true_H_cm": float(row["true_height_cm"]),
+                    "pred_H_cm": "",
+                    "err_H_cm": "",
+                    "max_dim_err_cm": "",
+                }
+            )
+            continue
+
+        ref_corners = find_reference_sheet(img_bgr, exclude_mask=dets[0]["mask"])
+        if ref_corners is None:
+            rows.append(
+                {
+                    "image": row["image"],
+                    "measurement_status": "no_valid_reference",
+                    "true_L_cm": float(row["true_length_cm"]),
+                    "pred_L_cm": "",
+                    "err_L_cm": "",
+                    "true_W_cm": float(row["true_width_cm"]),
+                    "pred_W_cm": "",
+                    "err_W_cm": "",
+                    "true_H_cm": float(row["true_height_cm"]),
+                    "pred_H_cm": "",
+                    "err_H_cm": "",
+                    "max_dim_err_cm": "",
+                }
+            )
+            continue
+
+        pred = measure_box(
+            img_bgr,
+            dets[0]["mask"],
+            ref_corners=ref_corners,
+            segmentation_method=dets[0]["method"],
+        )
+        err_l = abs(pred.length_cm - float(row["true_length_cm"]))
+        err_w = abs(pred.width_cm - float(row["true_width_cm"]))
+        err_h = abs(pred.height_cm - float(row["true_height_cm"]))
+        rows.append(
+            {
+                "image": row["image"],
+                "measurement_status": "ok",
+                "true_L_cm": float(row["true_length_cm"]),
+                "pred_L_cm": pred.length_cm,
+                "err_L_cm": round(err_l, 2),
+                "true_W_cm": float(row["true_width_cm"]),
+                "pred_W_cm": pred.width_cm,
+                "err_W_cm": round(err_w, 2),
+                "true_H_cm": float(row["true_height_cm"]),
+                "pred_H_cm": pred.height_cm,
+                "err_H_cm": round(err_h, 2),
+                "max_dim_err_cm": round(max(err_l, err_w, err_h), 2),
+            }
+        )
+
+    out_df = pd.DataFrame(rows)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_df.to_csv(out_path, index=False)
+    return out_df

@@ -48,10 +48,10 @@ def process_photo(image_rgb: np.ndarray):
             dim_text = (
                 f"Box {i}: {m.length_cm} x {m.width_cm} x {m.height_cm} cm "
                 f"({m.length_in} x {m.width_in} x {m.height_in} in) | "
-                f"DIM: {m.dim_weight_lb} lb | Damage: {dmg['status']}"
+                f"DIM: {m.dim_weight_lb} lb | Status: ok | Damage: {dmg['status']}"
             )
-        except ValueError as exc:
-            dim_text = f"Box {i}: Measurement unavailable ({exc}) | Damage: {dmg['status']}"
+        except ValueError:
+            dim_text = f"Box {i}: Status: no_valid_reference | Damage: {dmg['status']}"
         lines.append(dim_text)
 
     return vis, "\n".join(lines)

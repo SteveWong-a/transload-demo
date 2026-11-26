@@ -4,6 +4,7 @@ data/dimensioner/*.jpeg
 data/dimensioner/*.png
 data/dimensioner/*.webp
 data/dimensioner/ground_truth.csv
+data/dimensioner/real_ground_truth.csv
 data/dimensioner/synth_geometry.json
 
 data/damage/*.jpg
